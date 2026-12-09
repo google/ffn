@@ -412,8 +412,13 @@ class JAXExecutor(ThreadingBatchExecutor):
   def _schedule_batch(self, client_ids: Sequence[int], fetches: Sequence[str]):
     del fetches
 
-    with jax.default_device(jax.devices()[self._curr_device]):
-      data = jnp.concatenate([self.input_image, self.input_seed], axis=-1)
+    # Allocate a fresh host buffer per batch before transferring to device.
+    # JAX/PJRT transfers NumPy inputs asynchronously under zero-copy /
+    # immutable-until-transfer-completes semantics, so passing the reused
+    # self.input_image / self.input_seed arrays directly races with
+    # _run_executor mutating them in-place for the next batch.
+    host_data = np.concatenate([self.input_image, self.input_seed], axis=-1)
+    data = jax.device_put(host_data, jax.devices()[self._curr_device])
 
     self.tpe.submit(self._dispatcher, data, client_ids)
     self._curr_device = (self._curr_device + 1) % self.num_devices
